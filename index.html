@@ -1,0 +1,54 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>课堂听写台</title>
+  </head>
+  <body>
+    <div id="app">
+      <header>
+        <h1>课堂听写台</h1>
+        <div class="settings">
+          <label for="gap-seconds">两遍之间留白（秒）</label>
+          <input id="gap-seconds" type="number" min="0" step="0.5" />
+          <button id="refresh-list" type="button" title="重新读取 audio/ 目录里的 WAV 列表">
+            刷新题目列表
+          </button>
+        </div>
+      </header>
+
+      <section id="current-panel">
+        <div id="current-title">载入中…</div>
+        <div id="current-status" data-state="loading">…</div>
+        <div class="controls">
+          <button id="play-btn" type="button">▶ 播放本题</button>
+          <button id="retry-btn" type="button" hidden>↻ 换好文件，重试本题</button>
+        </div>
+        <div id="notice" class="notice" hidden></div>
+      </section>
+
+      <section id="insert-banner" hidden>
+        <span class="badge">插播中</span>
+        <strong id="insert-name"></strong>
+        <span id="insert-resume" class="muted"></span>
+      </section>
+
+      <table id="question-table">
+        <thead>
+          <tr>
+            <th class="col-no">#</th>
+            <th>录音文件</th>
+            <th>状态</th>
+            <th>插播</th>
+          </tr>
+        </thead>
+        <tbody id="question-list"></tbody>
+      </table>
+      <p id="empty-hint" hidden>
+        audio/ 目录里还没有 WAV 文件。把录音放进去（按文件名顺序出题，如 01.wav、02.wav），再点「刷新题目列表」。
+      </p>
+    </div>
+    <script type="module" src="/src/main.ts"></script>
+  </body>
+</html>

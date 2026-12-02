@@ -1,0 +1,11 @@
+name: dictation-station
+
+services:
+  app:
+    build: .
+    ports:
+      - '8080:8080'
+    volumes:
+      # 老师把 WAV 放进本目录即按文件名顺序出题；只读挂载，换文件在宿主机上换
+      - ./audio:/audio:ro
+    restart: unless-stopped
