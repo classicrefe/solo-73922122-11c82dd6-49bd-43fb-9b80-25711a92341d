@@ -18,7 +18,7 @@ const els = {
   notice: $('notice'),
   banner: $('insert-banner'),
   bannerName: $('insert-name'),
-  bannerResume: $('insert-resume'),
+  bannerResume: $<HTMLElement>('insert-resume'),
   list: $('question-list'),
   empty: $('empty-hint'),
 };
@@ -29,7 +29,8 @@ const insertAudio = new Audio();
 mainAudio.preload = 'auto';
 insertAudio.preload = 'auto';
 
-// 每次载入发一个令牌，事件回来时比对，防止旧载入的事件污染新状态
+// 引擎每次载入/插播都会给一个代际令牌；音频事件带令牌回传，
+// 旧载入/旧插播迟到的事件会被引擎丢弃，不会串到新题上。
 let mainToken = 0;
 let insertToken = 0;
 
@@ -63,37 +64,43 @@ async function fetchQuestions(): Promise<string[]> {
 
 // ---- 引擎依赖：把状态机的指令接到真实音频与定时器上 ----
 const deps = {
-  loadMain(index: number, cacheBust: boolean) {
-    const name = engine.questions[index];
-    if (name == null) return;
-    const token = ++mainToken;
+  loadMain(name: string, cacheBust: boolean, token: number) {
+    mainToken = token;
     mainAudio.oncanplay = () => {
-      if (token === mainToken) engine.audioReady();
+      if (token === mainToken) engine.audioReady(token);
     };
     mainAudio.onerror = () => {
-      if (token === mainToken) engine.audioLoadFailed(mediaErrorText(mainAudio.error));
+      if (token === mainToken) engine.audioLoadFailed(mediaErrorText(mainAudio.error), token);
+    };
+    // 事件处理里固定本次令牌：刷新/换题后旧音频的迟到事件不会串到新题
+    mainAudio.onended = () => {
+      if (token === mainToken) engine.mainEnded(token);
     };
     mainAudio.src = audioUrl(name, cacheBust);
     mainAudio.load();
   },
-  playMainFromStart() {
+  playMainFromStart(token: number) {
+    if (token !== mainToken) return; // 旧载入的播放指令作废
     mainAudio.currentTime = 0;
-    mainAudio.play().catch(() => engine.playBlocked());
+    mainAudio.play().catch(() => {
+      if (token === mainToken) engine.playBlocked(token);
+    });
   },
   pauseMain() {
     mainAudio.pause();
   },
-  playInsert(index: number) {
-    const name = engine.questions[index];
-    if (name == null) return;
-    const token = ++insertToken;
+  playInsert(name: string, token: number) {
+    insertToken = token;
     insertAudio.onerror = () => {
-      if (token === insertToken) engine.insertFailed();
+      if (token === insertToken) engine.insertFailed(token);
     };
-    insertAudio.src = audioUrl(name, false);
+    insertAudio.onended = () => {
+      if (token === insertToken) engine.insertEnded(token);
+    };
+    insertAudio.src = audioUrl(name, true); // 插播也绕过缓存，换过文件立刻生效
     insertAudio.currentTime = 0;
     insertAudio.play().catch(() => {
-      if (token === insertToken) engine.insertFailed();
+      if (token === insertToken) engine.insertFailed(token);
     });
   },
   stopInsert() {
@@ -107,10 +114,15 @@ const deps = {
   onChange: () => render(),
 };
 
-mainAudio.addEventListener('ended', () => engine.mainEnded());
-insertAudio.addEventListener('ended', () => engine.insertEnded());
+// ended/error 处理器在 loadMain / playInsert 里按代际挂载，见上方 deps。
 
 // ---- 界面渲染 ----
+
+function questionNumber(name: string | null): string {
+  if (engine.questions.length === 0) return '—';
+  const i = name == null ? -1 : engine.questions.indexOf(name);
+  return i >= 0 ? `第 ${i + 1} / ${engine.questions.length} 题` : '本题（已从列表移走）';
+}
 
 function stateLabel(st: EngineState): string {
   switch (st.kind) {
@@ -131,17 +143,24 @@ function stateLabel(st: EngineState): string {
   }
 }
 
+function currentWhere(): string {
+  const name = engine.currentName;
+  if (name == null) return '';
+  const i = engine.questions.indexOf(name);
+  return i >= 0 ? `第 ${i + 1} 题（${name}）` : `原录音（${name}）`;
+}
+
 function resumeText(r: ResumePoint | null): string {
-  const n = engine.currentIndex + 1;
+  const where = currentWhere();
   switch (r?.kind) {
     case 'ready':
-      return `结束后回到第 ${n} 题待播`;
+      return `结束后回到${where}待播`;
     case 'replayPass':
-      return `结束后接回第 ${n} 题：第 ${r.pass} 遍从头重播`;
+      return `结束后接回${where}：第 ${r.pass} 遍从头重播`;
     case 'gap':
-      return `结束后接回第 ${n} 题：补完留白（剩 ${(r.remainingMs / 1000).toFixed(1)} 秒）`;
+      return `结束后接回${where}：补完留白（剩 ${(r.remainingMs / 1000).toFixed(1)} 秒）`;
     case 'error':
-      return `结束后回到第 ${n} 题（录音仍待修复）`;
+      return `结束后回到${where}（录音仍待修复）`;
     case 'done':
       return '结束后回到全部出完';
     default:
@@ -185,8 +204,8 @@ function renderList(): void {
   els.empty.hidden = engine.questions.length > 0;
   els.list.innerHTML = '';
   engine.questions.forEach((name, i) => {
-    const isCurrent = i === engine.currentIndex && st.kind !== 'done';
-    const isInsertingThis = st.kind === 'inserting' && st.insertIndex === i;
+    const isCurrent = name === engine.currentName && st.kind !== 'done';
+    const isInsertingThis = st.kind === 'inserting' && st.insertName === name;
     const asked = engine.asked.has(name);
 
     const tr = document.createElement('tr');
@@ -216,10 +235,10 @@ function renderList(): void {
     if (asked) {
       const btn = document.createElement('button');
       btn.type = 'button';
-      btn.dataset.insert = String(i);
+      btn.dataset.insert = name; // 按文件名插播：刷新后仍指向同一份录音
       btn.textContent =
         st.kind === 'inserting' ? (isInsertingThis ? '重播此题' : '切换到此题') : '插播一遍';
-      btn.disabled = st.kind === 'loading';
+      btn.disabled = st.kind === 'loading' || st.kind === 'done';
       action.appendChild(btn);
     }
 
@@ -234,10 +253,10 @@ function render(): void {
 
   if (st.kind === 'done') {
     els.title.textContent = `全部 ${total} 题已出完`;
-  } else if (total === 0) {
+  } else if (engine.currentName == null) {
     els.title.textContent = '没有题目';
   } else {
-    els.title.textContent = `第 ${engine.currentIndex + 1} / ${total} 题 — ${engine.currentName}`;
+    els.title.textContent = `${questionNumber(engine.currentName)} — ${engine.currentName}`;
   }
   renderStatus();
 
@@ -248,8 +267,9 @@ function render(): void {
   if (st.kind === 'error') {
     els.notice.hidden = false;
     els.notice.className = 'notice error';
-    els.notice.textContent =
-      '已停在本题。请到 audio/ 目录换好该文件（文件名不变），再点「重试本题」。';
+    els.notice.textContent = engine.questions.includes(engine.currentName ?? '')
+      ? '已停在本题。请到 audio/ 目录换好该文件（文件名不变），再点「重试本题」。'
+      : '本题录音已从列表移走，无法继续。把同名文件放回 audio/ 目录后点「重试本题」。';
   } else if (engine.notice) {
     els.notice.hidden = false;
     els.notice.className = 'notice';
@@ -259,8 +279,10 @@ function render(): void {
   }
 
   if (st.kind === 'inserting') {
+    const i = engine.questions.indexOf(st.insertName);
     els.banner.hidden = false;
-    els.bannerName.textContent = `第 ${st.insertIndex + 1} 题（${engine.questions[st.insertIndex]}）`;
+    els.bannerName.textContent =
+      i >= 0 ? `第 ${i + 1} 题（${st.insertName}）` : `原插播录音（${st.insertName}）`;
     els.bannerResume.textContent = resumeText(engine.resume);
   } else {
     els.banner.hidden = true;
@@ -292,7 +314,7 @@ function bindEvents(): void {
   els.list.addEventListener('click', (ev) => {
     const btn = (ev.target as HTMLElement).closest<HTMLButtonElement>('button[data-insert]');
     if (!btn || btn.disabled) return;
-    engine.pressInsert(Number(btn.dataset.insert));
+    engine.pressInsert(btn.dataset.insert ?? '');
   });
 }
 
